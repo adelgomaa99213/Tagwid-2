@@ -3,10 +3,10 @@ name: Build QuranApp APK with Audio
 on:
   push:
     branches: [ main, master ]
-  workflow_dispatch: # تشغيل يدوي من تبويب Actions
+  workflow_dispatch:
     inputs:
       allow_partial_audio:
-        description: 'ابنِ الـ APK حتى لو الصوت ناقص (للتجربة السريعة)'
+        description: 'Build APK even if audio is incomplete'
         type: boolean
         default: false
 
@@ -16,14 +16,14 @@ jobs:
     timeout-minutes: 240
 
     steps:
-      - name: 1. سحب كود المشروع
+      - name: 1. Checkout code
         uses: actions/checkout@v4
 
-            - name: 2. فك الضغط التلقائي (في حال رفعت المشروع مضغوطاً)
+      - name: 2. Extract QuranApp.zip and apply updated files
         run: |
           if [ -f "QuranApp.zip" ]; then
             unzip -q QuranApp.zip
-            cp -rn QuranApp/. .        # النقطة تنسخ الملفات المخفية أيضاً
+            cp -rn QuranApp/. .
             rm -rf QuranApp QuranApp.zip
           fi
           if [ -f "prepare_mushaf.py" ]; then
@@ -31,20 +31,18 @@ jobs:
             cp -f prepare_mushaf.py tools/prepare_mushaf.py
           fi
 
-
-      - name: 3. إعداد بيئة الجافا (JDK 17)
+      - name: 3. Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: 4. تثبيت أداة تحويل الصوت (FFmpeg)
+      - name: 4. Install FFmpeg and curl
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg curl
 
-      # ---------- مصحف المدينة الملوّن بأحكام التجويد (يُنزَّل ويُدمج داخل التطبيق عند كل بناء) ----------
-      - name: 4.1 استرجاع المصحف الملوّن من الكاش
+      - name: 4.1 Cache Tajweed Mushaf
         uses: actions/cache@v4
         with:
           path: |
@@ -53,22 +51,21 @@ jobs:
             app/src/main/assets/mushaf/mushaf_meta.json
           key: mushaf-tajweed-v1-${{ hashFiles('tools/fetch_mushaf.sh', 'tools/prepare_mushaf.py') }}
 
-      - name: 4.2 تحميل صفحات المصحف الملوّن (604 صفحة) ودمجها
+      - name: 4.2 Download and prepare Tajweed Mushaf (604 pages)
         run: |
           pip install fonttools brotli
           bash tools/fetch_mushaf.sh
 
-      - name: 4.3 التأكد من اكتمال المصحف الملوّن
+      - name: 4.3 Verify Tajweed Mushaf completeness
         run: |
           F=$(ls app/src/main/assets/mushaf/fonts | grep -c '^p[0-9]*\.woff2$')
-          echo "خطوط الصفحات: $F من 604"
+          echo "Page fonts: $F / 604"
           cat app/src/main/assets/mushaf/mushaf_meta.json; echo
-          [ "$F" -ge 604 ] || { echo "::error::المصحف الملوّن غير مكتمل"; exit 1; }
+          [ "$F" -ge 604 ] || { echo "::error::Tajweed Mushaf incomplete"; exit 1; }
           grep -q '"colr": "none"' app/src/main/assets/mushaf/mushaf_meta.json && \
-            echo "::warning::الخطوط بلا ألوان — راجع المصدر" || true
+            echo "::warning::Fonts have no colors - check source" || true
 
-      # الكاش بمفتاح فريد لكل تشغيل + restore-keys: يُسترجع آخر تقدّم محفوظ حتى لو انقطع التشغيل السابق
-      - name: 5. استرجاع آخر تقدّم محفوظ للصوت
+      - name: 5. Restore cached audio progress
         uses: actions/cache/restore@v4
         with:
           path: app/src/main/assets/audio
@@ -76,48 +73,47 @@ jobs:
           restore-keys: |
             audio-husary-opus-18k-v2-
 
-      - name: 6. تحميل الصوت وتحويله إلى Opus (يكمل من حيث توقف)
+      - name: 6. Download and convert audio to Opus
         id: fetch
-        continue-on-error: true      # الفشل هنا لا يمنع حفظ ما تم تحميله
+        continue-on-error: true
         timeout-minutes: 180
         run: bash tools/fetch_audio.sh
 
-      - name: 7. حفظ التقدّم في الكاش (يعمل دائماً حتى عند الفشل أو الإلغاء)
+      - name: 7. Save audio progress to cache
         if: always()
         uses: actions/cache/save@v4
         with:
           path: app/src/main/assets/audio
           key: audio-husary-opus-18k-v2-${{ github.run_id }}
 
-      - name: 8. التأكد من اكتمال الصوت قبل البناء
+      - name: 8. Verify audio completeness
         run: |
           N=$(find app/src/main/assets/audio -name '*.opus' | wc -l)
-          echo "ملفات opus: $N من 6236"
+          echo "Opus files: $N / 6236"
           if [ "$N" -lt 6174 ]; then
             if [ "${{ inputs.allow_partial_audio }}" = "true" ]; then
-              echo "::warning::الصوت غير مكتمل ($N) — سيُبنى الـ APK بما توفر."
+              echo "::warning::Audio incomplete ($N) - building APK with available files."
               exit 0
             fi
-            echo "::error::الصوت غير مكتمل ($N). التقدّم محفوظ في الكاش — أعد تشغيل الـ workflow وسيكمل من حيث توقف."
+            echo "::error::Audio incomplete ($N). Progress cached - re-run workflow to resume."
             exit 1
           fi
 
-      # لا يوجد gradlew في المشروع، لذلك نثبّت Gradle 8.7 (المطلوب لـ AGP 8.5.2)
-      - name: 9. إعداد Gradle
+      - name: 9. Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: 10. بناء ملف APK
+      - name: 10. Build APK
         run: gradle :app:assembleDebug --stacktrace
 
-      - name: 11. التأكد أن الصوت والمصحف الملوّن داخل الـ APK
+      - name: 11. Verify Mushaf and audio inside APK
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
-          echo "خطوط المصحف الملوّن داخل APK: $(unzip -l "$APK" | grep -c 'assets/mushaf/fonts/p[0-9]*\.woff2' || true)"
-          echo "opus داخل APK: $(unzip -l "$APK" | grep -c 'assets/audio/.*\.opus' || true)"
+          echo "Mushaf fonts in APK: $(unzip -l "$APK" | grep -c 'assets/mushaf/fonts/p[0-9]*\.woff2' || true)"
+          echo "Opus files in APK: $(unzip -l "$APK" | grep -c 'assets/audio/.*\.opus' || true)"
 
-      - name: 12. رفع ملف APK الجاهز للتحميل
+      - name: 12. Upload final APK
         uses: actions/upload-artifact@v4
         with:
           name: QuranApp-Full-With-Audio
