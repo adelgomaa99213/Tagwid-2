@@ -19,13 +19,18 @@ jobs:
       - name: 1. سحب كود المشروع
         uses: actions/checkout@v4
 
-      - name: 2. فك الضغط التلقائي (في حال رفعت المشروع مضغوطاً)
+            - name: 2. فك الضغط التلقائي (في حال رفعت المشروع مضغوطاً)
         run: |
           if [ -f "QuranApp.zip" ]; then
             unzip -q QuranApp.zip
             cp -rn QuranApp/. .        # النقطة تنسخ الملفات المخفية أيضاً
             rm -rf QuranApp QuranApp.zip
           fi
+          if [ -f "prepare_mushaf.py" ]; then
+            mkdir -p tools
+            cp -f prepare_mushaf.py tools/prepare_mushaf.py
+          fi
+
 
       - name: 3. إعداد بيئة الجافا (JDK 17)
         uses: actions/setup-java@v4
